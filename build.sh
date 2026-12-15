@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+D=Relay.app/Contents
+mkdir -p "$D/MacOS" "$D/Resources"
+cp Info.plist "$D/"
+swiftc -swift-version 5 -module-cache-path /tmp/interview-cache -I /opt/homebrew/opt/ggml/include -I /opt/homebrew/opt/whisper-cpp/include -import-objc-header Bridge.h -L /opt/homebrew/opt/ggml/lib -lggml -L /opt/homebrew/opt/whisper-cpp/lib -lwhisper Sources/*.swift -o "$D/MacOS/Relay"
+if test -f English.bin; then cp English.bin "$D/Resources/ggml-base.en.bin"; fi
+codesign --force --sign - Relay.app

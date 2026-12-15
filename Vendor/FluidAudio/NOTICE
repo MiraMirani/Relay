@@ -1,0 +1,14 @@
+Relay uses adapted portions of FluidAudio (Fluid Inference and contributors), Apache-2.0.
+https://github.com/FluidInference/FluidAudio/tree/e2097ea7cca9e1457c927d16e3aea97053f0e3b0
+Original files:
+Sources/FluidAudio/Diarizer/Sortformer/SortformerTypes.swift
+Sources/FluidAudio/Diarizer/Sortformer/SortformerModelInference.swift
+Sources/FluidAudio/Diarizer/Sortformer/SortformerDiarizer.swift
+Sources/FluidAudio/Diarizer/Sortformer/SortformerStateUpdater.swift
+Sources/FluidAudio/Shared/AudioMelSpectrogram.swift
+Relay adaptations: retained streaming feature extraction, cache updates and inference, replaced model registry, array allocation and logging, added local streaming interface.
+
+The separately downloaded Sortformer v2.1 Core ML conversion by Fluid Inference is based on NVIDIA Streaming Sortformer, CC BY 4.0. No changes to model weights.
+https://huggingface.co/FluidInference/diar-streaming-sortformer-coreml
+https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1
+https://creativecommons.org/licenses/by/4.0/

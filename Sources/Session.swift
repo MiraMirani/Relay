@@ -10,6 +10,7 @@ struct Turn: Identifiable {
   let id = UUID()
   var text: String
   var speaker = "Typed", session = UUID(), time = Date(), breakBefore = false
+  var audioEnd: Int?
   var partial = false
   var result = "", busy = false
 }
@@ -28,6 +29,26 @@ let modes = ["Transcript only", "Persian", "Key points", "Full coaching"]
   }
   @Published var includeMic = false
   @Published var identify = true
+  @Published var aiReady = FileManager.default.fileExists(atPath: SortformerEngine.url.path)
+  @Published var useAI = !UserDefaults.standard.bool(forKey: "basicSpeakers") {
+    didSet { UserDefaults.standard.set(!useAI, forKey: "basicSpeakers") }
+  }
+  @Published var sensitivity = 0.5
+  @Published var installing = false
+  @Published var speakerStatus = ""
+  func installAI() async {
+    guard !installing else { return }
+    installing = true
+    defer { installing = false }
+    speakerStatus = "Checking model files…"
+    do {
+      try await SpeakerInstall.install { self.speakerStatus = $0 }
+      aiReady = true
+      useAI = true
+      identify = true
+      speakerStatus = "Sortformer v2.1 passed the local model test."
+    } catch { speakerStatus = error.localizedDescription }
+  }
   @Published var compact = false
   @Published var follow = true
   @Published var clocks = false
@@ -68,7 +89,10 @@ let modes = ["Transcript only", "Persian", "Key points", "Full coaching"]
   }
   func reassign(_ block: ConversationBlock, to name: String) {
     let ids = Set(block.parts.map { $0.id })
-    for i in turns.indices where ids.contains(turns[i].id) { turns[i].speaker = name }
+    for i in turns.indices where ids.contains(turns[i].id) {
+      turns[i].speaker = name
+      turns[i].audioEnd = nil
+    }
   }
   func splitLast(_ block: ConversationBlock) {
     if let i = turns.firstIndex(where: { $0.id == block.parts.last?.id }) {
@@ -210,6 +234,11 @@ let modes = ["Transcript only", "Persian", "Key points", "Full coaching"]
     do {
       let r = try await Task.detached { try Recognizer(url, l) }.value
       guard g == generation else { return }
+      let enableAI = identify && aiReady && useAI
+      let ai = try await Task.detached {
+        enableAI ? try SortformerEngine(at: SortformerEngine.url) : nil
+      }.value
+      guard g == generation else { return }
       let dual = includeMic && selected != "Microphone"
       func build(_ engine: Recognizer, _ input: String, _ local: Bool) -> Listener {
         let automatic = identify && !local
@@ -221,12 +250,26 @@ let modes = ["Transcript only", "Persian", "Key points", "Full coaching"]
           }
         }
         stream.split.fast = fast
-        stream.detect = automatic
-        stream.event = { [weak self] text, final, number in
+        stream.detect = automatic && ai == nil
+        if automatic, let ai {
+          stream.correction = { [weak self] end, number in
+            DispatchQueue.main.async {
+              guard let self, self.generation == g,
+                let i = self.turns.firstIndex(where: { $0.session == g && $0.audioEnd == end })
+              else { return }
+              self.turns[i].speaker = "Speaker " + String(number + 1)
+            }
+          }
+          stream.sorter = ai
+          stream.threshold = Float(0.75 - 0.5 * sensitivity)
+        }
+        stream.event = { [weak self] text, final, number, end in
           let name = local ? "Me" : automatic ? "Speaker " + String(number + 1) : input
           DispatchQueue.main.async {
             guard let self, self.generation == g else { return }
-            self.receive(text, final: final, input: input, speaker: name)
+            self.receive(
+              text, final: final, input: input, speaker: name,
+              end: automatic && enableAI && final ? end : nil)
           }
         }
         return stream
@@ -249,7 +292,7 @@ let modes = ["Transcript only", "Persian", "Key points", "Full coaching"]
           return
         }
       }
-      status = "Listening • " + source + (dual ? " + mic" : "")
+      status = "Listening • " + source + (dual ? " + mic" : "") + (enableAI ? " • Sortformer" : "")
     } catch {
       if generation == g {
         stop()
@@ -261,20 +304,22 @@ let modes = ["Transcript only", "Persian", "Key points", "Full coaching"]
       }
     }
   }
-  func receive(_ text: String, final: Bool, input: String, speaker: String) {
+  func receive(_ text: String, final: Bool, input: String, speaker: String, end: Int? = nil) {
     if let id = drafts[input], let i = turns.firstIndex(where: { $0.id == id }) {
       if final {
         drafts[input] = nil
         turns[i].partial = false
       }
       turns[i].speaker = speaker
+      turns[i].audioEnd = end
       if (text == turns[i].text || text.isEmpty) && (mode < 2 || !final) { return }
       tasks.removeValue(forKey: id)?.cancel()
       turns[i].busy = false
       if !text.isEmpty { turns[i].text = text }
       if mode > 0 { answer(i) }
     } else if !text.isEmpty {
-      let t = Turn(text: text, speaker: speaker, session: generation, partial: !final)
+      let t = Turn(
+        text: text, speaker: speaker, session: generation, audioEnd: end, partial: !final)
       if !final { drafts[input] = t.id }
       turns.insert(t, at: 0)
       if mode > 0 { answer(0) }

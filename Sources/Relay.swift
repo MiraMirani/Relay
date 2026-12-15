@@ -101,13 +101,16 @@ struct Dashboard: View {
       Button(s.running ? "Stop" : "Start") {
         if s.running { s.stop() } else { Task { await s.start() } }
       }
-      .buttonStyle(.borderedProminent).disabled(!s.consent || s.previewing).keyboardShortcut("l")
+      .buttonStyle(.borderedProminent).disabled(!s.consent || s.previewing || s.installing)
+      .keyboardShortcut("l")
     }
     HStack(spacing: 12) {
       if s.mode != 0 {
         Toggle(s.lang == "en" ? "English" : "Norwegian", isOn: $s.showOriginal)
       }
-      Toggle("Speakers", isOn: $s.identify).disabled(s.running).help(
+      Toggle(s.aiReady && s.useAI ? "Sortformer" : "Speakers", isOn: $s.identify).disabled(
+        s.running
+      ).help(
         "Experimental voice estimates. Click a label to rename it.")
       if s.source != "Microphone" {
         Toggle("Add mic", isOn: $s.includeMic).disabled(s.running).help(
@@ -290,6 +293,19 @@ struct Dashboard: View {
   }
   var settings: some View {
     Form {
+      Section("Speaker recognition • On this Mac") {
+        if s.aiReady {
+          Toggle("Use Sortformer v2.1", isOn: $s.useAI)
+          Slider(value: $s.sensitivity, in: 0...1) { Text("Sensitivity") }.disabled(!s.useAI)
+        }
+        Button(s.aiReady ? "Test Sortformer" : "Download and enable Sortformer") {
+          Task { await s.installAI() }
+        }.disabled(s.installing)
+        if !s.speakerStatus.isEmpty { Text(s.speakerStatus).textSelection(.enabled) }
+        Text(
+          "Up to four meeting voices. Add mic keeps your voice separate. NVIDIA Sortformer • Fluid Inference Core ML conversion • CC BY 4.0"
+        ).font(.caption)
+      }
       Section("AI connection") {
         Picker("Provider", selection: $s.provider) {
           ForEach(Provider.allCases, id: \.self) { Text($0.rawValue) }

@@ -71,12 +71,14 @@ final class Segmenter {
   private var pending = [Float](), quiet = 0, voiced = 0
   private var previewed = false, overlap = false
   var fast = true
+  private(set) var cursor = 0
   // A preview and its correction share the same audio origin. Prefer ending
   // on a short gap over cutting a word at the maximum window length.
   func push(_ frames: [Float], _ send: ([Float], Bool, Bool) -> Void) {
     for offset in stride(from: 0, to: frames.count, by: 320) {
       let block = frames[offset..<min(offset + 320, frames.count)]
       let power = block.reduce(Float(0)) { $0 + $1 * $1 } / Float(block.count)
+      cursor += block.count
       pending += block
       if power > 0.000009 {
         quiet = 0
@@ -112,7 +114,30 @@ final class Listener: NSObject, SCStreamOutput, SCStreamDelegate {
     work = DispatchQueue(label: "relay.decode", qos: .userInitiated)
   let split = Segmenter()
   private var stitch = Stitcher()
-  var event: ((String, Bool, Int) -> Void)?
+  var event: ((String, Bool, Int, Int) -> Void)?
+  var correction: ((Int, Int) -> Void)?
+  var sorter: SortformerEngine?
+  var threshold: Float = 0.5
+  private var liveAudio = [Float]()
+  private var lastSpeaker = 0
+  private var waiting = [(start: Int, end: Int, initial: Int)]()
+  private var stopped = false
+  private func aiPush(_ audio: [Float]) {
+    guard !stopped, let sorter else { return }
+    do {
+      try sorter.push(audio)
+      while let first = waiting.first, first.end <= sorter.timeline.end * 1280 {
+        waiting.removeFirst()
+        let speaker = sorter.timeline.speaker(
+          first.start, first.end, previous: first.initial, threshold: threshold)
+        lastSpeaker = speaker
+        correction?(first.end, speaker)
+      }
+    } catch {
+      stopped = true
+      output("Sortformer: " + error.localizedDescription, true)
+    }
+  }
   var detect = false
   private var voices = VoiceTracker()
   private let voiceQueue = DispatchQueue(label: "relay.speakers", qos: .userInitiated)
@@ -217,8 +242,19 @@ final class Listener: NSObject, SCStreamOutput, SCStreamDelegate {
       return
     }
     guard let channel = dest.floatChannelData?[0] else { return }
-    split.push(Array(UnsafeBufferPointer(start: channel, count: Int(dest.frameLength)))) {
+    let frames = Array(UnsafeBufferPointer(start: channel, count: Int(dest.frameLength)))
+    if sorter != nil {
+      liveAudio += frames
+      if liveAudio.count >= 2560 {
+        let buffered = liveAudio
+        liveAudio = []
+        voiceQueue.async { [weak self] in self?.aiPush(buffered) }
+      }
+    }
+    split.push(frames) {
       samples, final, overlap in
+      let end = split.cursor
+      let begin = end - samples.count + (overlap ? 9600 : 0)
       let match = Match()
       let done = DispatchGroup()
       if detect {
@@ -236,7 +272,20 @@ final class Listener: NSObject, SCStreamOutput, SCStreamDelegate {
             try self.recognizer.decode(samples), final: final, overlap: overlap)
           if let event = self.event {
             done.wait()
-            event(t, final, match.number)
+            if let sorter = self.sorter {
+              self.voiceQueue.async { [weak self] in
+                guard let self else { return }
+                let speaker = sorter.timeline.speaker(
+                  begin, end, previous: self.lastSpeaker, threshold: self.threshold)
+                event(t, final, speaker, end)
+                if final {
+                  self.lastSpeaker = speaker
+                  if end > sorter.timeline.end * 1280 { self.waiting.append((begin, end, speaker)) }
+                }
+              }
+            } else {
+              event(t, final, match.number, end)
+            }
           } else if final {
             self.output(t, false)
           }

@@ -30,6 +30,38 @@ func tests() {
     }
     precondition(count == 1)
     let audio = Array(UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength)))
+    let features = StreamingFeatures()
+    var n = 0
+    var state = SortformerStreamingState(config: .fastV2_1)
+    let updater = SortformerStateUpdater(config: .fastV2_1)
+    for _ in 0..<6 {
+      features.append(audio)
+      while let (mel, len, left, right) = features.next() {
+        precondition(mel.count == len * 128 && mel.allSatisfy { $0.isFinite })
+        let frames = len / 8
+        let predictions = Array(repeating: [0.9,0.05,0.05,0.05] as [Float], count: 242).flatMap {
+          $0
+        }
+        let r = try updater.streamingUpdate(
+          state: &state, chunk: Array(repeating: Float(0.01), count: frames * 512),
+          preds: predictions, leftContext: left / 8, rightContext: right / 8)
+        precondition(r.confirmed.count == 24 && r.tentative.count == 28)
+        n += 1
+      }
+    }
+    precondition(n > 100 && state.spkcacheLength <= 188 && state.fifoLength <= 40)
+    var decision = SpeakerTimeline()
+    decision.append([0.9, 0, 0, 0], [0, 0.9, 0, 0])
+    precondition(decision.speaker(1280, 2560, previous: 0, threshold: 0.5) == 1)
+    decision.append([0, 0, 0.9, 0], [])
+    precondition(decision.speaker(1280, 2560, previous: 1, threshold: 0.5) == 2)
+    print("PASS Sortformer input, cache compression and speaker revisions", n)
+    if FileManager.default.fileExists(atPath: SortformerEngine.url.path) {
+      let net = try SortformerEngine(at: SortformerEngine.url)
+      try net.push(audio)
+      precondition(net.timeline.end > 100 && net.timeline.confirmed.contains { $0 > 0.5 })
+      print("PASS local Sortformer speech inference", net.timeline.end)
+    }
     let token = UUID()
     let a = Turn(text: "Can you", speaker: "Speaker 1", session: token, result: "آیا")
     let b1 = Turn(

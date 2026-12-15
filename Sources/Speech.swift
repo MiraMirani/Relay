@@ -112,7 +112,11 @@ final class Listener: NSObject, SCStreamOutput, SCStreamDelegate {
     work = DispatchQueue(label: "relay.decode", qos: .userInitiated)
   let split = Segmenter()
   private var stitch = Stitcher()
-  var preview: ((String) -> Void)?
+  var event: ((String, Bool, Int) -> Void)?
+  var detect = false
+  private var voices = VoiceTracker()
+  private let voiceQueue = DispatchQueue(label: "relay.speakers", qos: .userInitiated)
+  private final class Match: @unchecked Sendable { var number = 0 }
   let recognizer: Recognizer
   let output: (String, Bool) -> Void
   var converter: AVAudioConverter?
@@ -215,12 +219,27 @@ final class Listener: NSObject, SCStreamOutput, SCStreamDelegate {
     guard let channel = dest.floatChannelData?[0] else { return }
     split.push(Array(UnsafeBufferPointer(start: channel, count: Int(dest.frameLength)))) {
       samples, final, overlap in
+      let match = Match()
+      let done = DispatchGroup()
+      if detect {
+        done.enter()
+        voiceQueue.async { [weak self] in
+          defer { done.leave() }
+          let clip = overlap ? Array(samples.dropFirst(9600)) : samples
+          match.number = self?.voices.classify(clip, commit: final) ?? 0
+        }
+      }
       work.async { [weak self] in
         guard let self else { return }
         do {
           let t = self.stitch.clean(
             try self.recognizer.decode(samples), final: final, overlap: overlap)
-          if final { self.output(t, false) } else if !t.isEmpty { self.preview?(t) }
+          if let event = self.event {
+            done.wait()
+            event(t, final, match.number)
+          } else if final {
+            self.output(t, false)
+          }
         } catch { self.output(error.localizedDescription, true) }
       }
     }

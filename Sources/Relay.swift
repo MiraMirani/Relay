@@ -30,7 +30,7 @@ struct Dashboard: View {
   @StateObject var s = Session()
   let accent = Color(red: 0.29, green: 0.86, blue: 0.74)
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
+    VStack(alignment: .leading, spacing: s.compact ? 7 : 12) {
       HStack {
         Image(systemName: "waveform").foregroundStyle(accent).font(.title)
         Text("Relay").font(.title2.bold())
@@ -53,7 +53,7 @@ struct Dashboard: View {
         Spacer()
         Text(s.mode == 0 ? "Local" : s.provider.rawValue).foregroundStyle(accent)
       }.font(.callout)
-    }.padding(20).frame(minWidth: 550, minHeight: 580)
+    }.padding(20).frame(minWidth: 570, minHeight: s.tab == 0 ? 445 : 580)
       .background(Color(red: 0.065, green: 0.09, blue: 0.13))
       .background(WindowHook(pin: s.pin, opacity: s.opacity))
       .preferredColorScheme(.dark).tint(accent)
@@ -97,59 +97,154 @@ struct Dashboard: View {
       Spacer()
       Toggle("Fast", isOn: $s.fast).disabled(s.running).help(
         "Translate drafts while speaking. Uses more API requests.")
-      Button("Clear") { s.clear() }.disabled(s.running)
+      Button(s.previewing ? "Exit preview" : "Clear") { s.clear() }.disabled(s.running)
       Button(s.running ? "Stop" : "Start") {
         if s.running { s.stop() } else { Task { await s.start() } }
       }
-      .buttonStyle(.borderedProminent).disabled(!s.consent).keyboardShortcut("l")
+      .buttonStyle(.borderedProminent).disabled(!s.consent || s.previewing).keyboardShortcut("l")
     }
-    ScrollView {
-      LazyVStack(alignment: .leading, spacing: 12) {
-        if s.turns.isEmpty {
-          VStack(spacing: 12) {
-            Image(systemName: "captions.bubble").font(.system(size: 40)).foregroundStyle(accent)
-            Text("Your transcript will appear here").font(.headline)
-            Text(
-              "Choose an audio source and press Start.\nYou can also type a practice question below."
-            ).multilineTextAlignment(.center).foregroundStyle(.secondary)
-          }.frame(maxWidth: .infinity).padding(.top, 70)
-        }
-        ForEach(s.turns) { t in
-          VStack(alignment: .leading, spacing: 10) {
-            Text(t.text).font(.system(size: s.size)).textSelection(.enabled)
-            if !t.result.isEmpty {
-              Divider()
-              Text(t.result).font(.system(size: s.size)).lineSpacing(5).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            HStack {
-              if t.partial { Text("Live draft").foregroundStyle(accent) }
-              if t.busy {
-                ProgressView().controlSize(.small)
-              } else if s.mode > 0 && !t.partial {
-                ForEach(["Retry", "Shorter"], id: \.self) { label in
-                  Button(label) {
-                    if let i = s.turns.firstIndex(where: { $0.id == t.id }) {
-                      s.answer(i, label == "Shorter")
-                    }
-                  }.disabled(!s.consent)
-                }
-              }
-              Spacer()
-              Button("Copy") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(t.text + "\n" + t.result, forType: .string)
-              }
-            }.controlSize(.small)
-          }.padding(16).background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 14))
-        }
+    HStack(spacing: 12) {
+      if s.mode != 0 {
+        Toggle(s.lang == "en" ? "English" : "Norwegian", isOn: $s.showOriginal)
       }
+      Toggle("Speakers", isOn: $s.identify).disabled(s.running).help(
+        "Experimental voice estimates. Click a label to rename it.")
+      if s.source != "Microphone" {
+        Toggle("Add mic", isOn: $s.includeMic).disabled(s.running).help(
+          "Also transcribe your microphone as Me. Wear headphones to avoid echoes.")
+      }
+      Spacer()
+      Button {
+        s.follow.toggle()
+      } label: {
+        Label("Follow", systemImage: s.follow ? "arrow.down.circle.fill" : "arrow.down.circle")
+      }
+      .buttonStyle(.plain).foregroundStyle(s.follow ? accent : Color.secondary)
+      Menu {
+        Toggle("Compact", isOn: $s.compact)
+        Toggle("Timestamps", isOn: $s.clocks)
+        Button("Larger text") { s.size = min(s.size + 1, 30) }
+        Button("Smaller text") { s.size = max(s.size - 1, 13) }
+      } label: {
+        Image(systemName: "textformat.size")
+      }.menuStyle(.borderlessButton).fixedSize()
+    }.font(.callout)
+      .onChange(of: s.includeMic) { s.consent = false }
+      .onChange(of: s.source) { s.consent = false }
+    Divider()
+    ScrollViewReader { proxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: s.compact ? 10 : 20) {
+          if s.turns.isEmpty {
+            VStack(spacing: 12) {
+              Image(systemName: "waveform").font(.system(size: 34)).foregroundStyle(accent)
+              Text(s.running ? "Listening for speech…" : "Ready for a conversation").font(
+                .title3.bold())
+              Text(
+                s.includeMic && s.source != "Microphone"
+                  ? "Use headphones to keep the two audio sources separate."
+                  : "Speech from the same speaker stays together.")
+              if !s.running && s.lang == "en" {
+                Button("Preview conversation") { s.sample() }.foregroundStyle(accent)
+              }
+              if s.identify {
+                Text("Speaker labels are estimates. Select a name to edit it.").font(.callout)
+              }
+            }.foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+              .padding(.top, 50)
+          }
+          ForEach(s.blocks) { block in conversationRow(block) }
+          Color.clear.frame(height: 2).id("end")
+        }.padding(.horizontal, 6).padding(.vertical, 8)
+      }
+      .onScrollGeometryChange(for: CGFloat.self) {
+        $0.contentSize.height
+      } action: { _, _ in
+        if s.follow { proxy.scrollTo("end", anchor: .bottom) }
+      }
+      .onChange(of: s.follow) { if s.follow { proxy.scrollTo("end", anchor: .bottom) } }
+    }
+    .alert("Rename speaker", isPresented: $s.renaming) {
+      TextField("Name", text: $s.renameValue)
+      Button("Cancel", role: .cancel) {}
+      Button("Save") {
+        let name = s.renameValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        s.labels[s.renameID] = name.isEmpty ? nil : name
+      }
+    } message: {
+      Text("Updates all turns with this label in the current conversation.")
     }
     HStack {
       TextField("Type or paste a question", text: $s.manual).textFieldStyle(.roundedBorder).onSubmit
       { send() }
-      Button("Submit") { send() }.disabled(!s.consent || s.manual.isEmpty)
+      Button("Submit") { send() }.disabled(s.previewing || !s.consent || s.manual.isEmpty)
     }
+  }
+  func conversationRow(_ block: ConversationBlock) -> some View {
+    let palette: [Color] = [accent, .cyan, .orange, .purple, .pink, .yellow]
+    let index = Int(block.speaker.split(separator: " ").last ?? "") ?? 1
+    let color = block.speaker == "Me" ? Color.mint : palette[max(0, index - 1) % palette.count]
+    let active = block.parts.contains { $0.partial || $0.busy }
+    let text = block.translation
+    return HStack(alignment: .top, spacing: 12) {
+      RoundedRectangle(cornerRadius: 2).fill(color.opacity(0.65)).frame(width: 3)
+      VStack(alignment: .leading, spacing: s.compact ? 4 : 8) {
+        HStack {
+          Button(s.label(block.speaker)) { s.rename(block.speaker) }
+            .buttonStyle(.plain).font(.headline).foregroundStyle(color)
+          if s.clocks, let first = block.parts.first {
+            Text(first.time, style: .time).font(.caption).foregroundStyle(.secondary)
+          }
+          if active {
+            Image(systemName: "waveform").foregroundStyle(color).accessibilityLabel("Updating")
+          }
+          Spacer()
+          Menu {
+            Button("Copy displayed text") {
+              let value = [s.mode == 0 || s.showOriginal ? block.original : "", text, block.tips]
+                .filter { !$0.isEmpty }.joined(separator: "\n")
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(value, forType: .string)
+            }
+            Button("Rename speaker") { s.rename(block.speaker) }
+            Menu("Assign this turn") {
+              ForEach(
+                Array(Set(s.turns.map { $0.speaker } + ["Speaker 1", "Speaker 2", "Speaker 3"]))
+                  .sorted(), id: \.self
+              ) { name in
+                Button(s.label(name)) { s.reassign(block, to: name) }
+              }
+            }
+            if block.parts.count > 1 { Button("Split off last phrase") { s.splitLast(block) } }
+            if !s.previewing, s.mode > 0,
+              let i = s.turns.firstIndex(where: { $0.id == block.parts.last?.id })
+            {
+              Button("Retry last phrase") { s.answer(i) }.disabled(active || !s.consent)
+              Button("Shorten last phrase") { s.answer(i, true) }.disabled(active || !s.consent)
+            }
+          } label: {
+            Image(systemName: "ellipsis")
+          }.menuStyle(.borderlessButton).fixedSize()
+        }
+        if s.showOriginal || s.mode == 0 {
+          Text(block.original).font(.system(size: s.mode == 0 ? s.size : max(13, s.size - 2)))
+            .foregroundStyle(s.mode == 0 ? Color.primary : Color.secondary).textSelection(.enabled)
+            .lineSpacing(3)
+        }
+        if !text.isEmpty {
+          Text(text).font(.system(size: s.size + 1)).lineSpacing(s.compact ? 3 : 7)
+            .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            .environment(\.layoutDirection, .rightToLeft).textSelection(.enabled)
+        } else if s.mode > 0 && !s.showOriginal {
+          Text(active ? "Translating…" : "Translation unavailable").foregroundStyle(.secondary)
+        }
+        if !block.tips.isEmpty {
+          Text("Interview notes").font(.caption.bold()).foregroundStyle(accent)
+          Text(block.tips).textSelection(.enabled).font(.system(size: max(13, s.size - 2)))
+            .lineSpacing(3)
+        }
+      }
+    }.fixedSize(horizontal: false, vertical: true)
   }
   func send() {
     if s.consent {

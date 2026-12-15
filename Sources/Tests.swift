@@ -30,6 +30,36 @@ func tests() {
     }
     precondition(count == 1)
     let audio = Array(UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength)))
+    let token = UUID()
+    let a = Turn(text: "Can you", speaker: "Speaker 1", session: token, result: "آیا")
+    let b1 = Turn(
+      text: "explain?", speaker: "Speaker 1", session: token,
+      result: "توضیح می‌دهید؟[[TIPS]]Keep it short")
+    let me = Turn(text: "Yes", speaker: "Me", session: token, result: "بله")
+    let c = Turn(text: "Thank you", speaker: "Speaker 1", session: token)
+    let blocks = ConversationBlock.group([c, me, b1, a])
+    precondition(
+      blocks.count == 3 && blocks[0].original == "Can you explain?"
+        && blocks[0].translation == "آیا توضیح می‌دهید؟" && blocks[0].tips == "Keep it short"
+        && blocks[1].speaker == "Me")
+    var voices = VoiceTracker()
+    func voiced(_ hz: Double) -> [Float] {
+      (0..<24000).map { i in
+        let t = Double(i) / 16000
+        let angle = 2 * Double.pi * hz * t + sin(8 * t)
+        return Float(0.2 * sin(angle) + 0.08 * sin(2 * angle) + 0.04 * sin(3 * angle))
+      }
+    }
+    let ids = [118.0, 122.0, 220.0, 119.0].map { voices.classify(voiced($0), commit: true) }
+    print("Synthetic voice clusters", ids)
+    precondition(ids == [0, 0, 1, 0])
+    var single = VoiceTracker()
+    let speakerIDs = stride(from: 0, to: audio.count - 32000, by: 32000).map {
+      single.classify(Array(audio[$0..<($0 + 32000)]), commit: true)
+    }
+    print("Single voice sample", speakerIDs)
+    precondition(Set(speakerIDs).count == 1)
+    print("PASS speaker changes, returning voice, translation grouping and coaching notes")
     for fast in [false, true] {
       let split = Segmenter()
       var stitch = Stitcher()

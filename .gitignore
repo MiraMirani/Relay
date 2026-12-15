@@ -1,0 +1,11 @@
+*.bin
+*.app/
+*.zip
+*.bundle
+*.wav
+.DS_Store
+.env*
+profiles.json
+*.pem
+*.key
+.build/

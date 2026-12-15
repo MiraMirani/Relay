@@ -27,6 +27,7 @@ final class Recognizer {
   func decode(_ samples: [Float]) throws -> String {
     var p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
     p.n_threads = 5
+    p.greedy.best_of = 1
     p.print_progress = false
     p.print_realtime = false
     p.print_timestamps = false
@@ -43,30 +44,63 @@ final class Recognizer {
     where whisper_full_get_segment_no_speech_prob(ctx, i) < 0.7 {
       result += String(cString: whisper_full_get_segment_text(ctx, i))
     }
+    if result.contains("[BLANK_AUDIO]") { return "" }
     return result.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 }
 
+struct Stitcher {
+  private var last = [String]()
+  mutating func clean(_ text: String, final: Bool, overlap: Bool) -> String {
+    let words = text.split(whereSeparator: { $0.isWhitespace })
+    let normalized = words.map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+    var skip = 0
+    if overlap {
+      for n in stride(from: min(last.count, words.count), through: 1, by: -1) {
+        if last.suffix(n).elementsEqual(normalized.prefix(n)) {
+          skip = n
+          break
+        }
+      }
+    }
+    if final { last = Array(normalized.suffix(5)) }
+    return words.dropFirst(skip).joined(separator: " ")
+  }
+}
 final class Segmenter {
-  var pending = [Float](), quiet = 0, voiced = 0
-  func push(_ frames: [Float], _ send: ([Float]) -> Void) {
-    let power = frames.reduce(Float(0)) { $0 + $1 * $1 } / Float(max(1, frames.count))
-    pending += frames
-    if power > 0.000009 {
-      quiet = 0
-      voiced += frames.count
-    } else {
-      quiet += frames.count
-    }
-    if voiced == 0 {
-      pending = Array(pending.suffix(3200))
-      return
-    }
-    if quiet >= 8800 || pending.count >= 160000 {
-      if voiced > 2600 { send(pending) }
-      pending = []
-      voiced = 0
-      quiet = 0
+  private var pending = [Float](), quiet = 0, voiced = 0
+  private var previewed = false, overlap = false
+  var fast = true
+  // A preview and its correction share the same audio origin. Prefer ending
+  // on a short gap over cutting a word at the maximum window length.
+  func push(_ frames: [Float], _ send: ([Float], Bool, Bool) -> Void) {
+    for offset in stride(from: 0, to: frames.count, by: 320) {
+      let block = frames[offset..<min(offset + 320, frames.count)]
+      let power = block.reduce(Float(0)) { $0 + $1 * $1 } / Float(block.count)
+      pending += block
+      if power > 0.000009 {
+        quiet = 0
+        voiced += block.count
+      } else {
+        quiet += block.count
+      }
+      if voiced == 0 {
+        if quiet > 4000 { overlap = false }
+        if !overlap && pending.count > 3200 { pending.removeFirst(pending.count - 3200) }
+        continue
+      }
+      let gap = fast ? (pending.count >= 40000 ? 1920 : 4160) : 7200
+      if quiet >= gap || pending.count >= (fast ? 57600 : 128000) {
+        if voiced > (overlap ? 4800 : 2600) { send(pending, true, overlap) }
+        overlap = fast && quiet < gap
+        pending = overlap ? Array(pending.suffix(9600)) : []
+        voiced = 0
+        quiet = 0
+        previewed = false
+      } else if fast && !previewed && pending.count >= 22400 && voiced >= 6400 && quiet == 0 {
+        previewed = true
+        send(pending, false, overlap)
+      }
     }
   }
 }
@@ -74,8 +108,11 @@ final class Segmenter {
 final class Listener: NSObject, SCStreamOutput, SCStreamDelegate {
   var stream: SCStream?
   let engine = AVAudioEngine()
-  let audio = DispatchQueue(label: "relay.input"), work = DispatchQueue(label: "relay.decode")
+  let audio = DispatchQueue(label: "relay.input"),
+    work = DispatchQueue(label: "relay.decode", qos: .userInitiated)
   let split = Segmenter()
+  private var stitch = Stitcher()
+  var preview: ((String) -> Void)?
   let recognizer: Recognizer
   let output: (String, Bool) -> Void
   var converter: AVAudioConverter?
@@ -177,12 +214,13 @@ final class Listener: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     guard let channel = dest.floatChannelData?[0] else { return }
     split.push(Array(UnsafeBufferPointer(start: channel, count: Int(dest.frameLength)))) {
-      samples in
+      samples, final, overlap in
       work.async { [weak self] in
         guard let self else { return }
         do {
-          let t = try self.recognizer.decode(samples)
-          if !t.isEmpty { self.output(t, false) }
+          let t = self.stitch.clean(
+            try self.recognizer.decode(samples), final: final, overlap: overlap)
+          if final { self.output(t, false) } else if !t.isEmpty { self.preview?(t) }
         } catch { self.output(error.localizedDescription, true) }
       }
     }

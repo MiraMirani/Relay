@@ -95,6 +95,8 @@ struct Dashboard: View {
       Toggle("I have permission for this use", isOn: $s.consent).disabled(
         s.running || !s.tasks.isEmpty)
       Spacer()
+      Toggle("Fast", isOn: $s.fast).disabled(s.running).help(
+        "Translate drafts while speaking. Uses more API requests.")
       Button("Clear") { s.clear() }.disabled(s.running)
       Button(s.running ? "Stop" : "Start") {
         if s.running { s.stop() } else { Task { await s.start() } }
@@ -121,9 +123,10 @@ struct Dashboard: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
             HStack {
+              if t.partial { Text("Live draft").foregroundStyle(accent) }
               if t.busy {
                 ProgressView().controlSize(.small)
-              } else if s.mode > 0 {
+              } else if s.mode > 0 && !t.partial {
                 ForEach(["Retry", "Shorter"], id: \.self) { label in
                   Button(label) {
                     if let i = s.turns.firstIndex(where: { $0.id == t.id }) {

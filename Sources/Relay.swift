@@ -1,6 +1,8 @@
 import AVFoundation
 import SwiftUI
 
+private let appTitle = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Relay"
+
 struct WindowHook: NSViewRepresentable {
   var pin: Bool
   var opacity: Double
@@ -22,7 +24,7 @@ struct WindowHook: NSViewRepresentable {
     NSApplication.shared.setActivationPolicy(.regular)
   }
   var body: some Scene {
-    Window("Relay", id: "main") { Dashboard().onAppear { NSApp.activate(ignoringOtherApps: true) } }
+    Window(appTitle, id: "main") { Dashboard().onAppear { NSApp.activate(ignoringOtherApps: true) } }
       .defaultSize(width: 640, height: 740)
   }
 }
@@ -33,7 +35,7 @@ struct Dashboard: View {
     VStack(alignment: .leading, spacing: s.compact ? 7 : 12) {
       HStack {
         Image(systemName: "waveform").foregroundStyle(accent).font(.title)
-        Text("Relay").font(.title2.bold())
+        Text(appTitle).font(.title2.bold())
         Spacer()
         Picker("", selection: $s.tab) {
           Text("Live").tag(0)
@@ -51,14 +53,14 @@ struct Dashboard: View {
         Circle().fill(s.running ? accent : Color.secondary).frame(width: 8, height: 8)
         Text(s.status).textSelection(.enabled).lineLimit(3)
         Spacer()
-        Text(s.mode == 0 ? "Local" : s.provider.rawValue).foregroundStyle(accent)
+        Text(!s.options.cloud ? "Local" : s.provider.rawValue).foregroundStyle(accent)
       }.font(.callout)
-    }.padding(20).frame(minWidth: 570, minHeight: s.tab == 0 ? 445 : 580)
+    }.padding(20).frame(minWidth: 570, minHeight: s.tab == 0 ? (s.options.replies ? 710 : 525) : 580)
       .background(Color(red: 0.065, green: 0.09, blue: 0.13))
       .background(WindowHook(pin: s.pin, opacity: s.opacity))
       .preferredColorScheme(.dark).tint(accent)
       .onChange(of: s.tab) {
-        s.consent = false
+        s.replies.reset()
         s.key = ""
       }
       .onDisappear { s.stop() }
@@ -80,20 +82,34 @@ struct Dashboard: View {
         Text("English").tag("en")
         Text("Norwegian").tag("no")
       }.labelsHidden()
-      Picker("", selection: $s.mode) {
-        ForEach(modes.indices, id: \.self) { Text(modes[$0]).tag($0) }
-      }.labelsHidden()
-    }.disabled(s.running || !s.tasks.isEmpty).onChange(of: s.mode) { s.consent = false }
+    }.disabled(s.running || !s.tasks.isEmpty)
+    HStack(spacing: 16) {
+      Toggle("Original", isOn: Binding(
+        get: { !s.options.translate || s.showOriginal }, set: { s.showOriginal = $0 }
+      )).disabled(!s.options.translate)
+      Toggle("Persian translation", isOn: $s.options.translate)
+        .disabled(s.running || !s.tasks.isEmpty)
+      Spacer()
+      Toggle("Smart replies", isOn: $s.options.replies)
+        .disabled(s.running || !s.tasks.isEmpty)
+    }.onChange(of: s.options) { s.replies.reset() }
+    HStack(spacing: 16) {
+      Text("Coaching").foregroundStyle(.secondary)
+      Toggle("Key points", isOn: $s.options.points)
+      Toggle("Suggested answer", isOn: $s.options.answer)
+      Toggle("Persian advice", isOn: $s.options.advice)
+    }.disabled(s.running || !s.tasks.isEmpty)
     Text(
-      s.mode == 0
+      !s.options.cloud
         ? "Local only. No transcript is sent."
-        : s.mode == 1
+        : !s.options.coaching && !s.options.replies
           ? "Recent speech text goes to \(s.provider.rawValue)."
           : "Recent speech, CV, job and notes for \(s.profile.name) go to \(s.provider.rawValue)."
     ).foregroundStyle(.secondary)
     HStack {
-      Toggle("I have permission for this use", isOn: $s.consent).disabled(
+      Toggle("I have permission (remembered)", isOn: $s.consent).disabled(
         s.running || !s.tasks.isEmpty)
+        .help("Remember this choice across sessions, sources, modes and providers. Uncheck to revoke.")
       Spacer()
       Toggle("Fast", isOn: $s.fast).disabled(s.running).help(
         "Translate drafts while speaking. Uses more API requests.")
@@ -105,9 +121,6 @@ struct Dashboard: View {
       .keyboardShortcut("l")
     }
     HStack(spacing: 12) {
-      if s.mode != 0 {
-        Toggle(s.lang == "en" ? "English" : "Norwegian", isOn: $s.showOriginal)
-      }
       Toggle(s.aiReady && s.useAI ? "Sortformer" : "Speakers", isOn: $s.identify).disabled(
         s.running
       ).help(
@@ -132,8 +145,8 @@ struct Dashboard: View {
         Image(systemName: "textformat.size")
       }.menuStyle(.borderlessButton).fixedSize()
     }.font(.callout)
-      .onChange(of: s.includeMic) { s.consent = false }
-      .onChange(of: s.source) { s.consent = false }
+      .onChange(of: s.includeMic) { s.replies.reset() }
+      .onChange(of: s.source) { s.replies.reset() }
     Divider()
     ScrollViewReader { proxy in
       ScrollView {
@@ -177,6 +190,7 @@ struct Dashboard: View {
     } message: {
       Text("Updates all turns with this label in the current conversation.")
     }
+    if s.options.replies { ReplyPanel(s:s,panel:s.replies) }
     HStack {
       TextField("Type or paste a question", text: $s.manual).textFieldStyle(.roundedBorder).onSubmit
       { send() }
@@ -188,7 +202,8 @@ struct Dashboard: View {
     let index = Int(block.speaker.split(separator: " ").last ?? "") ?? 1
     let color = block.speaker == "Me" ? Color.mint : palette[max(0, index - 1) % palette.count]
     let active = block.parts.contains { $0.partial || $0.busy }
-    let text = block.translation
+    let saved = s.options.answer ? block.parts.compactMap { $0.savedAnswer }.joined(separator: "\n") : ""
+    let text = s.options.translate ? block.translation : ""
     return HStack(alignment: .top, spacing: 12) {
       RoundedRectangle(cornerRadius: 2).fill(color.opacity(0.65)).frame(width: 3)
       VStack(alignment: .leading, spacing: s.compact ? 4 : 8) {
@@ -204,7 +219,7 @@ struct Dashboard: View {
           Spacer()
           Menu {
             Button("Copy displayed text") {
-              let value = [s.mode == 0 || s.showOriginal ? block.original : "", text, block.tips]
+              let value = [!s.options.translate || s.showOriginal ? block.original : "", text, s.options.coaching ? block.tips : "", saved]
                 .filter { !$0.isEmpty }.joined(separator: "\n")
               NSPasteboard.general.clearContents()
               NSPasteboard.general.setString(value, forType: .string)
@@ -219,7 +234,7 @@ struct Dashboard: View {
               }
             }
             if block.parts.count > 1 { Button("Split off last phrase") { s.splitLast(block) } }
-            if !s.previewing, s.mode > 0,
+            if !s.previewing, s.options.inline,
               let i = s.turns.firstIndex(where: { $0.id == block.parts.last?.id })
             {
               Button("Retry last phrase") { s.answer(i) }.disabled(active || !s.consent)
@@ -229,25 +244,34 @@ struct Dashboard: View {
             Image(systemName: "ellipsis")
           }.menuStyle(.borderlessButton).fixedSize()
         }
-        if s.showOriginal || s.mode == 0 {
-          Text(block.original).font(.system(size: s.mode == 0 ? s.size : max(13, s.size - 2)))
-            .foregroundStyle(s.mode == 0 ? Color.primary : Color.secondary).textSelection(.enabled)
+        if s.showOriginal || !s.options.translate {
+          Text(block.original).font(.system(size: !s.options.translate ? s.size : max(13, s.size - 2)))
+            .foregroundStyle(!s.options.translate ? Color.primary : Color.secondary).textSelection(.enabled)
             .lineSpacing(3)
         }
         if !text.isEmpty {
           Text(text).font(.system(size: s.size + 1)).lineSpacing(s.compact ? 3 : 7)
             .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             .environment(\.layoutDirection, .rightToLeft).textSelection(.enabled)
-        } else if s.mode > 0 && !s.showOriginal {
+        } else if s.options.translate && !s.showOriginal {
           Text(active ? "Translating…" : "Translation unavailable").foregroundStyle(.secondary)
         }
-        if !block.tips.isEmpty {
+        if s.options.coaching && !block.tips.isEmpty {
           Text("Interview notes").font(.caption.bold()).foregroundStyle(accent)
-          Text(block.tips).textSelection(.enabled).font(.system(size: max(13, s.size - 2)))
-            .lineSpacing(3)
+          ForEach(Array(block.tips.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+            noteLine(line).textSelection(.enabled).font(.system(size: max(13, s.size - 2)))
+          }
+        }
+        if !saved.isEmpty {
+          Text(verbatim: saved).font(.system(size: s.size)).textSelection(.enabled)
         }
       }
     }.fixedSize(horizontal: false, vertical: true)
+  }
+  func noteLine(_ line: String) -> Text {
+    guard let split = line.range(of: " — ") else { return Text(verbatim: line) }
+    let label = Text(verbatim: String(line[..<split.lowerBound])).bold().foregroundColor(accent)
+    return Text("\(label)\(String(line[split.lowerBound...]))")
   }
   func send() {
     if s.consent {
@@ -287,9 +311,32 @@ struct Dashboard: View {
     Text(
       "Import PDF, DOCX or TXT. Review and remove private details before coaching. Saved profiles are local files. Switching profiles clears this session."
     ).foregroundStyle(.secondary)
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
     field("CV • first 20,000 characters", \.cv)
     field("Job description • first 10,000", \.job)
     field("Additional facts • first 6,000", \.notes)
+        HStack {
+          Text("Saved questions and answers").bold()
+          Spacer()
+          Button("Add question") { s.profile.pairs.append(SavedQA()) }
+        }
+        Text("Exact matches use your wording. Key points sends the matched answer for bullet extraction. Click Save to keep changes.").foregroundStyle(.secondary)
+        ForEach($s.profile.pairs) { $pair in
+          VStack(alignment: .leading) {
+            HStack {
+              TextField("Interviewer question", text: $pair.question)
+              Button("Remove") {
+                let id = pair.id
+                s.profile.pairs.removeAll { $0.id == id }
+              }
+            }
+            Text("Exact answer").font(.caption)
+            TextEditor(text: $pair.answer).frame(minHeight: 88)
+          }.padding(8).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        }
+      }
+    }
   }
   var settings: some View {
     Form {
@@ -312,7 +359,7 @@ struct Dashboard: View {
         }.disabled(s.testing).onChange(of: s.provider) {
           s.key = ""
           s.model = s.provider.model
-          s.consent = false
+          s.replies.reset()
           s.status = "Selected " + s.provider.rawValue
         }
         TextField("Model", text: $s.model)

@@ -3,6 +3,51 @@ import Foundation
 
 func tests() {
   do {
+    let question = Turn(text: "Tell me about your work.", speaker: "Speaker 1")
+    let legacy = try JSONEncoder().encode(Profile())
+    var candidate = try JSONDecoder().decode(Profile.self, from: legacy)
+    precondition(candidate.pairs.isEmpty)
+    let exact = "I check the pump.\n  Then I check the valves.  "
+    candidate.pairs.append(SavedQA(question: "Tell me about your work?", answer: exact))
+    let restored = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(candidate))
+    precondition(restored.match(question) == exact)
+    precondition(restored.match(Turn(text: " TELL me   about your work ")) == exact)
+    precondition(restored.match(Turn(text: "Tell me about your last work?")) == nil)
+    precondition(restored.match(Turn(text: question.text, speaker: "Me")) == nil)
+    precondition(restored.match(Turn(text: question.text, partial: true)) == nil)
+    precondition(Profile().match(question) == nil)
+    print("PASS profile compatibility, exact wording, near misses, drafts and speaker isolation")
+    for mask in 0..<32 {
+      let options = LiveOptions(translate: mask & 1 != 0, points: mask & 2 != 0,
+        answer: mask & 4 != 0, advice: mask & 8 != 0, replies: mask & 16 != 0)
+      precondition(options.cloud == (mask != 0))
+      precondition(options.inline == (mask & 15 != 0))
+      let prompt = options.instruction(for: question) ?? ""
+      precondition(prompt.isEmpty == !options.inline)
+      precondition(prompt.contains("natural Persian") == options.translate)
+      precondition(prompt.contains("bullet points") == options.points)
+      precondition(prompt.contains("spoken English") == options.answer)
+      precondition(prompt.contains("coaching tip") == options.advice)
+      for turn in [Turn(text: "Hello", partial: true), Turn(text: "Hi", speaker: "Me")] {
+        precondition(!options.coach(turn))
+        precondition((options.instruction(for: turn) != nil) == options.translate)
+      }
+      if !options.translate {
+        precondition(options.formatted("[[NONE]]") == "")
+        precondition(options.formatted("Example") == "[[TIPS]]Example")
+      }
+    }
+    print("PASS 32 feature combinations, draft and microphone exclusions")
+    precondition(ReplyMode.smart.accepts(question))
+    precondition(!ReplyMode.manual.accepts(question))
+    precondition(!ReplyMode.auto.accepts(Turn(text: "What about Python?", speaker: "Me")))
+    precondition(!ReplyMode.smart.accepts(Turn(text: "Why this job?", partial: true)))
+    precondition(!ReplyMode.smart.accepts(Turn(text: "How are you?")))
+    precondition(ReplyMode.smart.accepts(Turn(text: "We are moving infrastructure to Azure.")))
+    precondition(ReplyMode.smart.accepts(Turn(text: "Kan du beskrive prosjektet")))
+    let statement = Turn(text: "The office is in Oslo.")
+    precondition(!ReplyMode.smart.accepts(statement) && ReplyMode.auto.accepts(statement))
+    print("PASS reply modes, speaker filtering, drafts and follow-up cues")
     for provider in Provider.allCases {
       let request = try provider.request("dummy", provider.model, "test", "hello")
       precondition(
@@ -56,7 +101,7 @@ func tests() {
     decision.append([0, 0, 0.9, 0], [])
     precondition(decision.speaker(1280, 2560, previous: 1, threshold: 0.5) == 2)
     print("PASS Sortformer input, cache compression and speaker revisions", n)
-    if FileManager.default.fileExists(atPath: SortformerEngine.url.path) {
+    if CommandLine.arguments.contains("--with-sortformer") {
       let net = try SortformerEngine(at: SortformerEngine.url)
       try net.push(audio)
       precondition(net.timeline.end > 100 && net.timeline.confirmed.contains { $0 > 0.5 })

@@ -59,7 +59,7 @@ final class SortformerEngine {
   var timeline = SpeakerTimeline()
   init(at url: URL) throws {
     let options = MLModelConfiguration()
-    options.computeUnits = .all
+    options.computeUnits = .cpuOnly
     let net = try MLModel(contentsOf: url, configuration: options)
     let inputs = net.modelDescription.inputDescriptionsByName
     for (key, shape) in [

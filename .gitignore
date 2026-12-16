@@ -9,3 +9,6 @@ profiles.json
 *.pem
 *.key
 .build/
+*.dmg
+.relay-build.*/
+Backups/

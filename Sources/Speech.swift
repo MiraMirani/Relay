@@ -10,21 +10,55 @@ struct Issue: LocalizedError {
 }
 
 final class Recognizer {
-  static let backends: Void = ggml_backend_load_all()
-  let ctx: OpaquePointer
+  static let backends: Void = {
+    if let folder = Bundle.main.privateFrameworksURL,
+       FileManager.default.fileExists(atPath: folder.appendingPathComponent("libggml.0.dylib").path) {
+      folder.path.withCString { ggml_backend_load_all_from_path($0) }
+    } else {
+      ggml_backend_load_all()
+    }
+  }()
+  // Keep the native handles available even when an audio callback still owns a
+  // Listener at quit. Reads can run concurrently across independent inputs.
+  private static let lifetime = DispatchQueue(label: "relay.whisper.lifetime", attributes: .concurrent)
+  private static var contexts = [UUID: OpaquePointer]()
+  private static var terminating = false
+  private let id = UUID()
   let lang: String
   init(_ url: URL, _ lang: String) throws {
     self.lang = lang
-    _ = Self.backends
-    var config = whisper_context_default_params()
-    config.use_gpu = MTLCreateSystemDefaultDevice() != nil
-    guard let c = whisper_init_from_file_with_params(url.path, config) else {
-      throw Issue("Cannot load Whisper model. Check the model file.")
+    let key = id
+    try Self.lifetime.sync(flags: .barrier) {
+      guard !Self.terminating else { throw Issue("Relay is closing.") }
+      _ = Self.backends
+      var config = whisper_context_default_params()
+      config.use_gpu = MTLCreateSystemDefaultDevice() != nil
+      guard let c = whisper_init_from_file_with_params(url.path, config) else {
+        throw Issue("Cannot load Whisper model. Check the model file.")
+      }
+      Self.contexts[key] = c
     }
-    ctx = c
   }
-  deinit { whisper_free(ctx) }
+  deinit {
+    let key = id
+    Self.lifetime.sync(flags: .barrier) {
+      if let ctx = Self.contexts.removeValue(forKey: key) { whisper_free(ctx) }
+    }
+  }
+  static func shutdown() {
+    lifetime.sync(flags: .barrier) {
+      terminating = true
+      for ctx in contexts.values { whisper_free(ctx) }
+      contexts.removeAll()
+    }
+  }
   func decode(_ samples: [Float]) throws -> String {
+    try Self.lifetime.sync {
+      guard let ctx = Self.contexts[id] else { throw Issue("Speech recognition has stopped.") }
+      return try decode(samples, using: ctx)
+    }
+  }
+  private func decode(_ samples: [Float], using ctx: OpaquePointer) throws -> String {
     var p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
     p.n_threads = 5
     p.greedy.best_of = 1

@@ -3,9 +3,10 @@
 <key>CFBundleExecutable</key><string>Relay</string>
 <key>CFBundleIdentifier</key><string>local.interview.relay</string>
 <key>CFBundleName</key><string>Relay</string>
+<key>CFBundleIconFile</key><string>Relay.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>7</string>
-<key>CFBundleShortVersionString</key><string>1.6</string>
+<key>CFBundleVersion</key><string>22</string>
+<key>CFBundleShortVersionString</key><string>3.9.1</string>
 <key>NSAudioCaptureUsageDescription</key><string>Transcribe meeting audio locally while listening is active.</string>
 <key>NSMicrophoneUsageDescription</key><string>Transcribe speech when you select Microphone.</string>
 </dict></plist>

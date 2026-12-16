@@ -1,42 +1,43 @@
-# Relay 1.6 for Apple Silicon
+<img src="Assets/Relay.png" width="112" alt="Relay app icon">
 
-Open Relay-1.6.app on the original Mac. Use Setup to choose DeepSeek or OpenAI, enter a fresh provider key, save in Keychain and test it. This sends a greeting and may incur a small charge. Keys are separate for each provider. Never put them in source files. To remove a stored key, use Keychain Access and search for local.interview.relay.
+# Relay 3.9.1 for Apple Silicon
+
+Open Relay-3.9.1.dmg and drag Relay into Applications on an Apple silicon Mac running macOS 15 or later. The standalone app includes English Whisper and the runtime libraries. This local build is ad hoc signed and has no Apple notarization. Use Setup to choose DeepSeek or OpenAI, enter a fresh provider key, save in Keychain and test it. This sends a greeting and may incur a small charge. Keys are separate for each provider. Never put them in source files. To remove a stored key, use Keychain Access and search for local.interview.relay.
 
 Choose Candidate to import text PDF, DOCX or UTF-8 TXT documents. Review extracted text. Scans need OCR first. Press Save to persist a profile. Saved profiles are unencrypted JSON in ~/Library/Application Support/InterviewRelay. The transcript is in memory only. Clear it between sessions. Stop cancels pending requests and discards unfinished audio.
 
-In Live choose a running application (all its tabs), Mac audio (all system playback), or Microphone. Use a practice recording first, and switch off Persian translation, all three coaching options and Smart replies to test without a key. Relay remembers the permission checkbox across launches, Clear, sources, modes and providers. Uncheck it while idle to withdraw the saved choice. Review the sharing notice for each use, then press Start. Grant macOS Screen & System Audio Recording or Microphone access if prompted. Reopen Relay if macOS requires it. If the source is silent try Mac audio with unrelated apps muted. Allow pauses for recognition. Fast is enabled by default. It starts a draft around 1.5 seconds into continuous speech and revises the card after a pause or 3.6 seconds. Adjacent windows share 0.6 seconds of audio when cut mid-speech. This can still cause omissions or repetitions. Drafts may change. Only completed segments receive interview coaching. Fast mode may increase API usage. Uncheck Fast before starting for longer segments without drafts. Provider and network latency are additional. Wait for the last result before stopping.
+In Live choose a running application (all its tabs), Mac audio (all system playback), or Microphone. Use a practice recording first, and switch off Persian translation, and all three assistant outputs to test without a key. Relay remembers the permission checkbox across launches, Clear, sources, modes and providers. Uncheck it while idle to withdraw the saved choice. Review the sharing notice for each use, then press the play icon. Grant macOS Screen & System Audio Recording or Microphone access if prompted. Reopen Relay if macOS requires it. If the source is silent try Mac audio with unrelated apps muted. Allow pauses for recognition. Fast is enabled by default. It starts a draft around 1.5 seconds into continuous speech and revises the card after a pause or 3.6 seconds. Adjacent windows share 0.6 seconds of audio when cut mid-speech. This can still cause omissions or repetitions. Drafts may change. Only completed segments receive interview coaching. Fast mode may increase API usage. Uncheck Fast before starting for longer segments without drafts. Provider and network latency are additional. Wait for the last result before stopping.
 
-## Saved questions and answers
+## Prepared answers
 
-In Candidate, click Add question, enter the question and exact answer, then click Save. Each profile has its own list in the local profiles.json file. Older profiles start with an empty list. The first complete matching pair wins. Relay compares a single completed turn, ignoring case, whitespace differences and ending question marks, periods and exclamation marks. A paraphrase or a question split across turns may miss.
+Paste or import a document under Interview preparation or Additional facts, then click Save. Each profile stays in the local profiles.json file. Existing v1.6 notes and individual answers are supported. Use a numbered question on its own line ending in a question mark, or a prompt like “1. Tell me about yourself.” followed by the answer. Q: and A: lines also work. Use a ## heading before unrelated material. Check the detected count. Empty and single-word answers are flagged and skipped. Line breaks are normalized. Exact matching checks the completed turn and up to three preceding same-speaker fragments within 24 seconds, ignoring case, outer punctuation and whitespace differences. Previously saved individual answers take priority, followed by preparation and then notes.
 
-Suggested answer and Smart replies display the saved text directly. Automatic Smart replies still respects Manual mode and microphone exclusions. Rewriting and Persian advice are suppressed on matches. If you enable Key points, the selected provider receives the matched answer to make memory cues. Persian translation can still translate the question. Live cloud features require a configured key even if a particular answer is local.
+Suggested answer displays exact matches verbatim. Key points, Persian advice and the shorter shortcut send the matched answer to the provider when requested. Translation may send the question separately.
 
 For other questions, Relay asks the provider to use simple spoken English, ground claims in the CV and additional facts, and treat the job description as context. Check generated answers before using them.
 
+## Display and shortcuts
+
+Open the gear or press Command-Comma for Live, Assistant, Candidate, Appearance and Setup. Choose In-app or Floating in Assistant independently of Manual or Automatic. In-app starts with the full transcript until an answer arrives. Drag the divider to resize. Floating shows the same answer above other windows. Drag the top handle to move it. Drag the bottom-right arrow to resize. Drag horizontally to set the width. Height always follows the text up to the screen limit. Generate also suggests a conversational follow-up for statements. A full screen share may include the overlay.
+
+With Relay active, use Shift-Command-F to change display, the × button or Escape to dismiss an answer, Shift-Command-H to hide or restore, Command-K to type a question and Command-L to start or stop. The Assistant menu includes Clear Transcript. Use Appearance to change text sizes and opacity. Preview conversation uses local sample data without starting capture.
+
 ## Live controls
 
-Choose any combination before starting. Stop before changing cloud features. Original is always visible when Persian translation is off. With translation enabled you can show or hide the original during capture.
+Choose any combination before starting. Translation and original text can change while listening. Changing source, microphone, speaker detection, language or fast drafts restarts capture on Done and cancels pending requests. Original is always visible when Persian translation is off. With translation enabled you can show or hide the original during capture.
 
 - Persian translation translates the latest speech using one previous fragment when coaching is inactive.
 - Key points requests 3–5 English bullets with a highlighted keyword and a short spoken sentence, fewer when evidence is limited.
 - Suggested answer requests a short spoken English answer.
 - Persian advice requests one coaching tip in Persian.
-- Smart replies opens a separate response panel, with or without translation.
 
-The three coaching options share one request with any enabled translation. Coaching applies to completed segments other than Me and asks for notes only on interview questions or requests. These requests use up to five preceding fragments and also send the first 20,000 characters of CV, 10,000 of role and 6,000 of notes on each request. Remove private information, get consent for processing and coaching, and check generated answers. Provider usage charges apply. Clear before changing candidates. The pin changes window level and does not hide content from screen sharing.
+## Interview Assistant
 
-## Smart replies in 1.6
+Manual is the default. Choose at least one output to show the panel. Select Generate or press Command-Return in Live after the latest completed turn finishes processing. Shift-Command-Return requests a shorter version for the latest turn. Use the transcript menu for an earlier question. Turn off all three outputs for translation alone.
 
-In Live choose Smart replies, review the sharing notice and check that your saved permission still applies. If enabled, Persian translation continues in the transcript. The separate panel stays in place as the conversation scrolls. Select a reply mode:
+Automatic uses the same outputs and skips drafts, Me, microphone-only audio and repeated questions within 12 seconds. Typed questions are eligible. For a Chrome video select Google Chrome and leave Add mic off.
 
-- Manual waits for Suggest Reply (Option-Space while Live is active) or Follow-up. Both use the latest completed turn other than Me. Follow-up asks one relevant question.
-- Smart defaults to a one-second wait after a final segment. Local phrase rules look for questions, interview prompts and selected company statements. Detection can miss indirect requests or misread a pause. Use the buttons to override it.
-- Auto also responds to most statements of four or more words. Automatic suggestions skip Me, drafts and microphone-only audio. Typed prompts are eligible. A new segment cancels the pending timer. Automatic suggestions skip a turn if a reply is still streaming at the end of the wait.
-
-Regenerate, Shorter, Expand and فارسی use the pinned prompt even if new speech arrives. فارسی requests a Persian translation of the English suggestion. Stop or Clear dismisses the panel. Suggestions are for review and are never spoken or sent to meeting participants.
-
-Each suggestion request sends the selected turn, up to eight previous segments from this session with speaker labels, the candidate fields within the limits above and, for revisions, the prior suggestion. Use only with permission. Clear before switching candidates.
+Both modes send completed speech and recent context to the provider for question detection, combining translation when selected. Exact prepared matches skip detection. Manual waits for your action before producing assistance. The provider receives the candidate profile for generated answers and returns the selected outputs in a single generation request.
 
 ## Speaker recognition in 1.3
 
@@ -60,4 +61,6 @@ Add mic is off by default. It adds your microphone as Me alongside the selected 
 
 This source package targets the original M3 Pro Mac with macOS 27.2, Apple command line tools and Homebrew whisper-cpp 1.9.2 plus ggml 0.23 under /opt/homebrew. Run bash build.sh in this folder. This is an ad hoc signed local build and depends on those installed libraries. A rebuild may require granting permissions again. Models and keys are excluded from this source archive. Use Setup to download multilingual Whisper base or provide a local ggml-base.en.bin as English.bin before building. Model source https://huggingface.co/ggerganov/whisper.cpp
 
-Run Relay-1.6.app/Contents/MacOS/Relay --test after installing a speech model. Add --with-sortformer to exercise the installed Sortformer model. Relay 1.6 uses CPU-only Core ML for Sortformer to avoid a crash observed with automatic device selection. The offline smoke test uses Homebrew's jfk.wav, PCM conversion, voice segmentation, generated provider requests and a simulated Persian server event. It does not access live accounts or capture live sound.
+Run `bash package.sh` with English.bin available to create a standalone, ad hoc signed DMG. The script requires the Homebrew packages listed above and libomp.
+
+Run Relay.app/Contents/MacOS/Relay --test after installing a speech model. Add --with-sortformer to exercise the installed Sortformer model. Relay 3.9.1 uses CPU-only Core ML for Sortformer to avoid a crash observed with automatic device selection. The offline smoke test uses Homebrew's jfk.wav, PCM conversion, voice segmentation, generated provider requests and a simulated Persian server event. It does not access live accounts or capture live sound.

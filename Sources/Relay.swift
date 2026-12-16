@@ -9,6 +9,7 @@ struct WindowHook: NSViewRepresentable {
   func makeNSView(context: Context) -> NSView { NSView() }
   func updateNSView(_ view: NSView, context: Context) {
     DispatchQueue.main.async {
+      if let w = view.window, w.frameAutosaveName.isEmpty { w.setFrameAutosaveName("RelayLive3") }
       view.window?.level = pin ? .floating : .normal
       view.window?.alphaValue = opacity
       view.window?.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
@@ -16,138 +17,243 @@ struct WindowHook: NSViewRepresentable {
   }
 }
 @main struct Relay: App {
+  @StateObject private var session = Session()
   init() {
+    if CommandLine.arguments.contains("--test-ui") {
+      testDisplay()
+      exit(0)
+    }
     if CommandLine.arguments.contains("--test") {
       tests()
       exit(0)
     }
+    _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+      object: nil, queue: nil) { _ in Recognizer.shutdown() }
     NSApplication.shared.setActivationPolicy(.regular)
   }
   var body: some Scene {
-    Window(appTitle, id: "main") { Dashboard().onAppear { NSApp.activate(ignoringOtherApps: true) } }
-      .defaultSize(width: 640, height: 740)
+    Window(appTitle, id: "main") { Dashboard(s: session).onAppear { NSApp.activate(ignoringOtherApps: true) } }
+      .windowStyle(.hiddenTitleBar)
+      .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+      .defaultSize(width: 475, height: 740)
+      .commands {
+        CommandGroup(replacing: .appSettings) {
+          Button("Settings…") { session.preferencesOpen = true }.keyboardShortcut(",")
+        }
+        CommandMenu("Assistant") {
+          Button("Type Question") { session.typing = true }.keyboardShortcut("k")
+            .disabled(session.previewing || session.preferencesOpen)
+          Button("Shorter Answer") { session.generate(shorter: true) }
+            .keyboardShortcut(.return, modifiers: [.command, .shift])
+            .disabled(!session.canGenerate)
+          Divider()
+          Button(session.floating ? "Show Answer In-App" : "Float Answer") { session.floating.toggle() }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+          Button(session.dismissed ? "Show Answer" : "Hide Answer") { session.dismissed.toggle() }
+            .keyboardShortcut("h", modifiers: [.command, .shift]).disabled(session.pinned == nil)
+          Divider()
+          Button("Increase Text Size") { session.size = min(30, session.size + 1) }.keyboardShortcut("+")
+          Button("Decrease Text Size") { session.size = max(13, session.size - 1) }.keyboardShortcut("-")
+          Divider()
+          Button("Clear Transcript") { session.clear() }.disabled(session.running)
+        }
+      }
   }
 }
 struct Dashboard: View {
-  @StateObject var s = Session()
+  @ObservedObject var s: Session
   let accent = Color(red: 0.29, green: 0.86, blue: 0.74)
+  @StateObject private var overlay = AnswerWindow()
+  @FocusState private var editing: Bool
+  @AppStorage("floatingFont") var floatingFont = 23.0
+  @AppStorage("answerFont") var answerFont = 19.0
+  @AppStorage("overlayBackground") var overlayBackground = 0.90
+  private var locked: Bool { s.running || !s.tasks.isEmpty }
   var body: some View {
-    VStack(alignment: .leading, spacing: s.compact ? 7 : 12) {
-      HStack {
-        Image(systemName: "waveform").foregroundStyle(accent).font(.title)
-        Text(appTitle).font(.title2.bold())
-        Spacer()
-        Picker("", selection: $s.tab) {
-          Text("Live").tag(0)
-          Text("Candidate").tag(1)
-          Text("Setup").tag(2)
+    VStack(spacing: 0) {
+      Divider()
+      if s.options.coaching && !s.floating && !s.dismissed && s.pinned != nil {
+        VSplitView {
+          transcript.frame(minHeight: 130)
+          VStack(spacing: 0) {
+            actions
+            AnswerContent(s: s, floating: false)
+          }.frame(minHeight: 135, idealHeight: 280)
         }
-        .pickerStyle(.segmented).frame(width: 260).disabled(s.running || !s.tasks.isEmpty)
-        Toggle(isOn: $s.pin) { Image(systemName: s.pin ? "pin.fill" : "pin") }.toggleStyle(.button)
-          .help("Keep above other windows")
+      } else {
+        transcript
+        if s.options.coaching && !s.previewing { actions }
       }
-      Divider()
-      if s.tab == 0 { live } else if s.tab == 1 { candidate } else { settings }
-      Divider()
+      if s.typing {
+        TextField("Type or paste a question", text: $s.manual)
+          .focused($editing).onAppear { editing = true }
+          .onSubmit { if s.consent { send(); s.typing = false } else { s.preferencesOpen = true } }
+          .padding(12)
+      }
+    }
+    .frame(minWidth: 350, minHeight: 400)
+    .background(Color(red: 0.065, green: 0.08, blue: 0.105))
+    .background(WindowHook(pin: s.pin, opacity: s.opacity))
+    .toolbar {
+      ToolbarItem(placement: .principal) {
+        HStack(spacing: 6) {
+          Circle().fill(s.running ? accent : Color.secondary).frame(width: 8, height: 8)
+          Text(s.previewing ? "Preview" : s.running ? "Listening" : "Relay").help(s.status)
+        }
+      }
+      ToolbarItemGroup(placement: .primaryAction) {
+        Button {
+          if s.previewing { s.clear() }
+          else if s.running { s.stop() }
+          else if !s.consent { s.pane = 0; s.preferencesOpen = true }
+          else { Task { await s.start() } }
+        } label: {
+          Image(systemName: s.previewing ? "xmark" : s.running ? "stop.fill" : "play.fill")
+        }.help(s.previewing ? "Exit preview" : s.running ? "Stop" : "Start").keyboardShortcut("l")
+          .disabled(s.installing && !s.running)
+        Button { s.pane = 0; s.preferencesOpen = true } label: { Image(systemName: "gearshape") }
+          .help("Settings")
+      }
+    }
+    .sheet(isPresented: $s.preferencesOpen, onDismiss: { s.key = ""; s.applyCaptureSettings() }) { preferences }
+    .preferredColorScheme(.dark).tint(accent)
+    .overlay(alignment: .top) {
+      if !s.notice.isEmpty {
+        Text(s.notice).font(.callout).padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+          .padding(8).allowsHitTesting(false)
+      }
+    }
+    .task(id: s.status) {
+      s.notice = s.status == "Ready" || s.status.hasPrefix("Listening") ? "" : s.status
+      try? await Task.sleep(for: .seconds(5))
+      if !Task.isCancelled { s.notice = "" }
+    }
+    .onExitCommand { if s.typing { s.typing = false } else { s.dismissed = true } }
+    .onChange(of: s.options) { _, new in
+      if !new.coaching { s.pinned = nil }
+    }
+    .onChange(of: s.answerRevision) { overlay.update(s) }
+    .onChange(of: s.floating) { overlay.update(s) }
+    .onChange(of: s.dismissed) { overlay.update(s) }
+    .onChange(of: s.preferencesOpen) { overlay.update(s) }
+    .onDisappear { overlay.hide(); s.stop() }
+    .onAppear { overlay.update(s) }
+  }
+
+  var actions: some View {
+    HStack {
+      if !s.floating && !s.dismissed && s.pinned != nil {
+        Label("Suggested answer", systemImage: "sparkles").foregroundStyle(accent).font(.headline)
+      }
+      Button { s.generate() } label: {
+        Text("Generate  ⌘↩").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 4)
+      }.buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
+        .disabled(!s.canGenerate).help("Generate for the latest completed turn")
+    }.padding(12)
+  }
+
+  var preferences: some View {
+    VStack {
       HStack {
-        Circle().fill(s.running ? accent : Color.secondary).frame(width: 8, height: 8)
-        Text(s.status).textSelection(.enabled).lineLimit(3)
-        Spacer()
-        Text(!s.options.cloud ? "Local" : s.provider.rawValue).foregroundStyle(accent)
-      }.font(.callout)
-    }.padding(20).frame(minWidth: 570, minHeight: s.tab == 0 ? (s.options.replies ? 710 : 525) : 580)
-      .background(Color(red: 0.065, green: 0.09, blue: 0.13))
-      .background(WindowHook(pin: s.pin, opacity: s.opacity))
-      .preferredColorScheme(.dark).tint(accent)
-      .onChange(of: s.tab) {
-        s.replies.reset()
-        s.key = ""
+        Picker("Settings", selection: $s.pane) {
+          Text("Live").tag(0)
+          Text("Assistant").tag(4)
+          Text("Candidate").tag(2)
+          Text("Appearance").tag(1)
+          Text("Setup").tag(3)
+        }.labelsHidden().pickerStyle(.segmented)
+        Button("Done") { s.preferencesOpen = false }.keyboardShortcut(.cancelAction)
       }
-      .onDisappear { s.stop() }
+      if s.pane == 0 { liveSettings }
+      else if s.pane == 4 { assistantSettings }
+      else if s.pane == 1 {
+        Form {
+          Section("Main window") {
+            Toggle("Always on top", isOn: $s.pin)
+            Slider(value: $s.opacity, in: 0.55...1) { Text("Opacity") }
+            Slider(value: $s.size, in: 13...30, step: 1) { Text("Transcript size • \(Int(s.size))") }
+            Slider(value: $answerFont, in: 13...34, step: 1) { Text("In-app answer • \(Int(answerFont))") }
+            Toggle("Follow conversation", isOn: $s.follow)
+            Toggle("Compact", isOn: $s.compact)
+            Toggle("Timestamps", isOn: $s.clocks)
+          }
+          Section("Floating answer") {
+            Slider(value: $floatingFont, in: 14...42, step: 1) { Text("Text size • \(Int(floatingFont))") }
+            Slider(value: $overlayBackground, in: 0.35...1) { Text("Background opacity") }
+          }
+        }.formStyle(.grouped)
+      } else if s.pane == 2 { VStack { candidate }.disabled(locked) }
+      else { settings.disabled(locked) }
+      if s.restartPending {
+        Text("Done restarts audio and cancels pending requests. Your transcript stays.").foregroundStyle(.orange)
+      }
+      Text(locked && (s.pane == 2 || s.pane == 3) ? "Stop listening and wait for requests to finish before editing." : s.status)
+        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+    }.padding(18).frame(width: 620, height: 615)
       .onAppear {
-        s.apps = Array(
-          Set(
-            s.apps
-              + NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
-              .compactMap { $0.localizedName })
-        ).sorted()
+        s.apps = Array(Set(s.apps + NSWorkspace.shared.runningApplications.filter {
+          $0.activationPolicy == .regular
+        }.compactMap { $0.localizedName })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
       }
   }
-  @ViewBuilder var live: some View {
-    HStack {
-      Picker("", selection: $s.source) {
-        ForEach(["Mac audio", "Microphone"] + s.apps, id: \.self) { Text($0) }
-      }.labelsHidden()
-      Picker("", selection: $s.lang) {
-        Text("English").tag("en")
-        Text("Norwegian").tag("no")
-      }.labelsHidden()
-    }.disabled(s.running || !s.tasks.isEmpty)
-    HStack(spacing: 16) {
-      Toggle("Original", isOn: Binding(
-        get: { !s.options.translate || s.showOriginal }, set: { s.showOriginal = $0 }
-      )).disabled(!s.options.translate)
-      Toggle("Persian translation", isOn: $s.options.translate)
-        .disabled(s.running || !s.tasks.isEmpty)
-      Spacer()
-      Toggle("Smart replies", isOn: $s.options.replies)
-        .disabled(s.running || !s.tasks.isEmpty)
-    }.onChange(of: s.options) { s.replies.reset() }
-    HStack(spacing: 16) {
-      Text("Coaching").foregroundStyle(.secondary)
-      Toggle("Key points", isOn: $s.options.points)
-      Toggle("Suggested answer", isOn: $s.options.answer)
-      Toggle("Persian advice", isOn: $s.options.advice)
-    }.disabled(s.running || !s.tasks.isEmpty)
-    Text(
-      !s.options.cloud
-        ? "Local only. No transcript is sent."
-        : !s.options.coaching && !s.options.replies
-          ? "Recent speech text goes to \(s.provider.rawValue)."
-          : "Recent speech, CV, job and notes for \(s.profile.name) go to \(s.provider.rawValue)."
-    ).foregroundStyle(.secondary)
-    HStack {
-      Toggle("I have permission (remembered)", isOn: $s.consent).disabled(
-        s.running || !s.tasks.isEmpty)
-        .help("Remember this choice across sessions, sources, modes and providers. Uncheck to revoke.")
-      Spacer()
-      Toggle("Fast", isOn: $s.fast).disabled(s.running).help(
-        "Translate drafts while speaking. Uses more API requests.")
-      Button(s.previewing ? "Exit preview" : "Clear") { s.clear() }.disabled(s.running)
-      Button(s.running ? "Stop" : "Start") {
-        if s.running { s.stop() } else { Task { await s.start() } }
+
+  var assistantSettings: some View {
+    Form {
+      Section("Answer controls") {
+        LabeledContent("Generation") {
+          Picker("Generation", selection: $s.options.mode) {
+            ForEach(AssistantMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+          }.labelsHidden().pickerStyle(.segmented).frame(width: 220)
+        }
+        LabeledContent("Response display") {
+          Picker("Response display", selection: $s.floating) {
+            Text("In-app").tag(false)
+            Text("Floating").tag(true)
+          }.labelsHidden().pickerStyle(.segmented).frame(width: 220)
+        }
       }
-      .buttonStyle(.borderedProminent).disabled(!s.consent || s.previewing || s.installing)
-      .keyboardShortcut("l")
-    }
-    HStack(spacing: 12) {
-      Toggle(s.aiReady && s.useAI ? "Sortformer" : "Speakers", isOn: $s.identify).disabled(
-        s.running
-      ).help(
-        "Experimental voice estimates. Click a label to rename it.")
-      if s.source != "Microphone" {
-        Toggle("Add mic", isOn: $s.includeMic).disabled(s.running).help(
-          "Also transcribe your microphone as Me. Wear headphones to avoid echoes.")
+      Section("Include in each response") {
+        Toggle("Suggested answer", isOn: $s.options.answer)
+        Toggle("Key points", isOn: $s.options.points)
+        Toggle("Persian advice", isOn: $s.options.advice)
       }
-      Spacer()
-      Button {
-        s.follow.toggle()
-      } label: {
-        Label("Follow", systemImage: s.follow ? "arrow.down.circle.fill" : "arrow.down.circle")
+      Text("Changes apply to the next answer.").foregroundStyle(.secondary)
+      Section("Shortcuts") {
+        LabeledContent("Generate answer", value: "⌘↩")
+        LabeledContent("Shorter answer", value: "⇧⌘↩")
+        LabeledContent("Switch display", value: "⇧⌘F")
       }
-      .buttonStyle(.plain).foregroundStyle(s.follow ? accent : Color.secondary)
-      Menu {
-        Toggle("Compact", isOn: $s.compact)
-        Toggle("Timestamps", isOn: $s.clocks)
-        Button("Larger text") { s.size = min(s.size + 1, 30) }
-        Button("Smaller text") { s.size = max(s.size - 1, 13) }
-      } label: {
-        Image(systemName: "textformat.size")
-      }.menuStyle(.borderlessButton).fixedSize()
-    }.font(.callout)
-      .onChange(of: s.includeMic) { s.replies.reset() }
-      .onChange(of: s.source) { s.replies.reset() }
-    Divider()
+    }.formStyle(.grouped)
+  }
+
+  var liveSettings: some View {
+    Form {
+      Section("Audio") {
+        Picker("Source", selection: $s.source) {
+          ForEach(["Mac audio", "Microphone"] + s.apps, id: \.self) { Text($0) }
+        }
+        if s.source != "Microphone" { Toggle("Include my microphone", isOn: $s.includeMic) }
+        Toggle(s.aiReady && s.useAI ? "Identify speakers with Sortformer" : "Identify speakers", isOn: $s.identify)
+      }
+      Section("Transcript") {
+        Picker("Spoken language", selection: $s.lang) {
+          Text("English").tag("en")
+          Text("Norwegian").tag("no")
+        }
+        Toggle("Fast drafts", isOn: $s.fast)
+        Toggle("Persian translation", isOn: $s.options.translate)
+        if s.options.translate { Toggle("Show original text", isOn: $s.showOriginal) }
+      }
+      Section("Permission") {
+        Text(s.options.cloud ? "Speech goes to \(s.provider.rawValue)." + (s.options.coaching ? " Answers may also share the full profile for \(s.profile.name)." : "") : "Local only. No transcript is sent.")
+        Toggle("I have permission (remembered)", isOn: Binding(get: { s.consent }, set: { allowed in
+          if !allowed { s.stop() }
+          s.consent = allowed
+        }))
+      }
+    }.formStyle(.grouped)
+  }
+  var transcript: some View {
     ScrollViewReader { proxy in
       ScrollView {
         VStack(alignment: .leading, spacing: s.compact ? 10 : 20) {
@@ -169,7 +275,9 @@ struct Dashboard: View {
             }.foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: .infinity)
               .padding(.top, 50)
           }
-          ForEach(s.blocks) { block in conversationRow(block) }
+          ForEach(s.blocks) { block in
+            conversationRow(block).opacity(block.parts.last?.id == s.turns.first?.id ? 1 : 0.76)
+          }
           Color.clear.frame(height: 2).id("end")
         }.padding(.horizontal, 6).padding(.vertical, 8)
       }
@@ -190,19 +298,14 @@ struct Dashboard: View {
     } message: {
       Text("Updates all turns with this label in the current conversation.")
     }
-    if s.options.replies { ReplyPanel(s:s,panel:s.replies) }
-    HStack {
-      TextField("Type or paste a question", text: $s.manual).textFieldStyle(.roundedBorder).onSubmit
-      { send() }
-      Button("Submit") { send() }.disabled(s.previewing || !s.consent || s.manual.isEmpty)
-    }
+    .padding(.horizontal, 10)
   }
   func conversationRow(_ block: ConversationBlock) -> some View {
     let palette: [Color] = [accent, .cyan, .orange, .purple, .pink, .yellow]
     let index = Int(block.speaker.split(separator: " ").last ?? "") ?? 1
     let color = block.speaker == "Me" ? Color.mint : palette[max(0, index - 1) % palette.count]
     let active = block.parts.contains { $0.partial || $0.busy }
-    let saved = s.options.answer ? block.parts.compactMap { $0.savedAnswer }.joined(separator: "\n") : ""
+    let saved = s.options.coaching ? block.parts.flatMap { [$0.savedAnswer ?? "", $0.coachingText] }.filter { !$0.isEmpty }.joined(separator: "\n") : ""
     let text = s.options.translate ? block.translation : ""
     return HStack(alignment: .top, spacing: 12) {
       RoundedRectangle(cornerRadius: 2).fill(color.opacity(0.65)).frame(width: 3)
@@ -218,7 +321,7 @@ struct Dashboard: View {
           }
           Spacer()
           Menu {
-            Button("Copy displayed text") {
+            Button("Copy transcript and answers") {
               let value = [!s.options.translate || s.showOriginal ? block.original : "", text, s.options.coaching ? block.tips : "", saved]
                 .filter { !$0.isEmpty }.joined(separator: "\n")
               NSPasteboard.general.clearContents()
@@ -237,41 +340,30 @@ struct Dashboard: View {
             if !s.previewing, s.options.inline,
               let i = s.turns.firstIndex(where: { $0.id == block.parts.last?.id })
             {
+              if s.options.coaching && block.speaker != "Me" {
+                Button("Generate Answer") { s.answer(i, force: true) }.disabled(active || !s.consent)
+              }
               Button("Retry last phrase") { s.answer(i) }.disabled(active || !s.consent)
-              Button("Shorten last phrase") { s.answer(i, true) }.disabled(active || !s.consent)
+
             }
           } label: {
             Image(systemName: "ellipsis")
           }.menuStyle(.borderlessButton).fixedSize()
         }
         if s.showOriginal || !s.options.translate {
-          Text(block.original).font(.system(size: !s.options.translate ? s.size : max(13, s.size - 2)))
-            .foregroundStyle(!s.options.translate ? Color.primary : Color.secondary).textSelection(.enabled)
+          Text(block.original).font(.system(size: s.size))
+            .foregroundStyle(Color.primary).textSelection(.enabled)
             .lineSpacing(3)
         }
         if !text.isEmpty {
-          Text(text).font(.system(size: s.size + 1)).lineSpacing(s.compact ? 3 : 7)
+          Text(text).foregroundStyle(s.showOriginal ? Color.secondary : Color.primary).font(.system(size: s.size + 1)).lineSpacing(s.compact ? 3 : 7)
             .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             .environment(\.layoutDirection, .rightToLeft).textSelection(.enabled)
         } else if s.options.translate && !s.showOriginal {
           Text(active ? "Translating…" : "Translation unavailable").foregroundStyle(.secondary)
         }
-        if s.options.coaching && !block.tips.isEmpty {
-          Text("Interview notes").font(.caption.bold()).foregroundStyle(accent)
-          ForEach(Array(block.tips.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
-            noteLine(line).textSelection(.enabled).font(.system(size: max(13, s.size - 2)))
-          }
-        }
-        if !saved.isEmpty {
-          Text(verbatim: saved).font(.system(size: s.size)).textSelection(.enabled)
-        }
       }
     }.fixedSize(horizontal: false, vertical: true)
-  }
-  func noteLine(_ line: String) -> Text {
-    guard let split = line.range(of: " — ") else { return Text(verbatim: line) }
-    let label = Text(verbatim: String(line[..<split.lowerBound])).bold().foregroundColor(accent)
-    return Text("\(label)\(String(line[split.lowerBound...]))")
   }
   func send() {
     if s.consent {
@@ -313,15 +405,21 @@ struct Dashboard: View {
     ).foregroundStyle(.secondary)
     ScrollView {
       VStack(alignment: .leading, spacing: 12) {
-    field("CV • first 20,000 characters", \.cv)
-    field("Job description • first 10,000", \.job)
-    field("Additional facts • first 6,000", \.notes)
-        HStack {
-          Text("Saved questions and answers").bold()
-          Spacer()
-          Button("Add question") { s.profile.pairs.append(SavedQA()) }
+        let parsed = s.profile.extracted
+        Text("\(parsed.answers.count) prepared answers · \(s.profile.contextBytes) / 96,000 bytes")
+          .foregroundStyle(s.profile.contextBytes > Profile.limit ? Color.orange : accent)
+        if s.profile.contextBytes > Profile.limit {
+          Text("Shorten the profile before cloud coaching. Relay will not cut off your text.").foregroundStyle(.orange)
         }
-        Text("Exact matches use your wording. Key points sends the matched answer for bullet extraction. Click Save to keep changes.").foregroundStyle(.secondary)
+        if let first = parsed.incomplete.first {
+          Text("Check incomplete answers (\(parsed.incomplete.count)) · \(first)").foregroundStyle(.orange)
+        }
+        field("CV", \.cv)
+        field("Job description", \.job)
+        field("Additional facts", \.notes)
+        field("Interview preparation", \.document)
+        Text("Paste numbered questions and answers in either notes field, or import a document. Start each answer on a new line. Click Save to keep changes. Cloud coaching can share all four fields.").foregroundStyle(.secondary)
+        if !s.profile.pairs.isEmpty { Text("Previously saved answers").bold() }
         ForEach($s.profile.pairs) { $pair in
           VStack(alignment: .leading) {
             HStack {
@@ -359,7 +457,7 @@ struct Dashboard: View {
         }.disabled(s.testing).onChange(of: s.provider) {
           s.key = ""
           s.model = s.provider.model
-          s.replies.reset()
+          s.pinned = nil
           s.status = "Selected " + s.provider.rawValue
         }
         TextField("Model", text: $s.model)
@@ -393,10 +491,6 @@ struct Dashboard: View {
             : "English Whisper is ready. Norwegian requires the multilingual model.")
         Button("Download multilingual Whisper • 142 MB") { Task { await s.download() } }.disabled(
           s.downloading || FileManager.default.fileExists(atPath: multi.path))
-      }
-      Section("Window") {
-        Slider(value: $s.size, in: 13...30, step: 1) { Text("Text size • \(Int(s.size))") }
-        Slider(value: $s.opacity, in: 0.55...1) { Text("Opacity") }
       }
     }.formStyle(.grouped)
   }
